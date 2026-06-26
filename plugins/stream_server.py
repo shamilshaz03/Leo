@@ -259,12 +259,16 @@ VLC_HTML = """<!DOCTYPE html>
   <h2>▶️ Opening in VLC…</h2>
   <p>If VLC doesn't open automatically, tap the button below.</p>
   <a id="link" href="#">Open in VLC</a>
-  <script>
-    var streamUrl = "{stream_url}";
-    var vlcUrl   = "vlc://" + streamUrl;
-    document.getElementById("link").href = vlcUrl;
-    setTimeout(function() {{ window.location.href = vlcUrl; }}, 500);
-  </script>
+    <script>
+        var streamUrl = "{stream_url}";
+        // Ensure the streamUrl has a protocol; VLC expects vlc://http://... or vlc://https://...
+        if (!/^https?:\/\//i.test(streamUrl)) {{
+            streamUrl = 'http://' + streamUrl.replace(/^\/+/, '');
+        }}
+        var vlcUrl = "vlc://" + streamUrl;
+        document.getElementById("link").href = vlcUrl;
+        setTimeout(function() {{ window.location.href = vlcUrl; }}, 500);
+    </script>
 </body>
 </html>"""
 

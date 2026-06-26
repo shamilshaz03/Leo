@@ -155,8 +155,10 @@ def _build_category_buttons(req, key, category, options):
     for index, option in enumerate(options):
         if index % 2 == 0:
             buttons.append([])
+        # sanitize option to avoid ':' or '#' conflicts in callback data
+        safe_option = str(option).replace(':', '_').replace('#', '_')
         buttons[-1].append(
-            InlineKeyboardButton(option, callback_data=f"pmsearch:{req}:{key}:pick:{category}:{option}")
+            InlineKeyboardButton(option, callback_data=f"pmsearch:{req}:{key}:pick:{category}:{safe_option}")
         )
     buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:menu")])
     return InlineKeyboardMarkup(buttons)
@@ -183,16 +185,44 @@ def _build_file_buttons(req, key, category, value, files, offset, button_style):
                     callback_data=f'file_#{file.file_id}',
                 ),
             ])
+            # Pagination: build a row of up to 5 page buttons centered around current page
+            total_pages = max(1, math.ceil(len(files) / SEARCH_PAGE_SIZE))
+            current_page = 0
+            try:
+                current_page = int(offset) // SEARCH_PAGE_SIZE
+            except Exception:
+                current_page = 0
 
-    nav = []
-    if offset > 0:
-        nav.append(InlineKeyboardButton("◀️ BACK", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{max(0, offset - SEARCH_PAGE_SIZE)}"))
-    if offset + SEARCH_PAGE_SIZE < len(files):
-        nav.append(InlineKeyboardButton("NEXT ▶️", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{offset + SEARCH_PAGE_SIZE}"))
-    if nav:
-        buttons.append(nav)
-    buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:cat:{category}")])
-    return InlineKeyboardMarkup(buttons)
+            if total_pages > 1:
+                window = 5
+                half = window // 2
+                start_page = max(0, current_page - half)
+                end_page = min(total_pages - 1, start_page + window - 1)
+                if end_page - start_page + 1 < window:
+                    start_page = max(0, end_page - window + 1)
+
+                page_row = []
+                # Prev arrow
+                if current_page > 0:
+                    prev_off = max(0, (current_page - 1) * SEARCH_PAGE_SIZE)
+                    page_row.append(InlineKeyboardButton("◀️", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{prev_off}"))
+
+                for p in range(start_page, end_page + 1):
+                    off = p * SEARCH_PAGE_SIZE
+                    label = f"{p + 1}"
+                    if p == current_page:
+                        label = f"·{label}·"
+                    page_row.append(InlineKeyboardButton(label, callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{off}"))
+
+                # Next arrow
+                if current_page < total_pages - 1:
+                    next_off = (current_page + 1) * SEARCH_PAGE_SIZE
+                    page_row.append(InlineKeyboardButton("▶️", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{next_off}"))
+
+                buttons.append(page_row)
+
+            buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:cat:{category}")])
+            return InlineKeyboardMarkup(buttons)
 
 
 async def _delete_user_search_message(message):
@@ -576,6 +606,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
             if not category:
                 return await query.answer()
             options = state.get("categories", {}).get(category, [])
+            # show category options but keep the file list text visible
             await query.edit_message_reply_markup(reply_markup=_build_category_buttons(req, key, category, options))
             return await query.answer()
 
@@ -586,9 +617,22 @@ async def cb_handler(client: Client, query: CallbackQuery):
                 return await query.answer()
             filtered_files = _filter_files_for_category(files, category, value)
             state["selected"] = {"category": category, "value": value}
-            await query.edit_message_reply_markup(
-                reply_markup=_build_file_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False))
-            )
+            # build a textual listing of filtered files to edit into the message
+            pre = 'filep' if state.get('file_secure') else 'file'
+            lines = []
+            for f in filtered_files[: SEARCH_PAGE_SIZE]:
+                file_link = f"https://t.me/{temp.U_NAME}?start={pre}_{f.file_id}"
+                lines.append(f"• {f.file_name} — {get_size(f.file_size)} — {file_link}")
+            if not lines:
+                lines = ["No results for this filter"]
+            text = "\n".join(lines)
+            try:
+                await query.edit_message_text(text=text, reply_markup=_build_file_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False)))
+            except Exception:
+                try:
+                    await query.edit_message_caption(caption=text, reply_markup=_build_file_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False)))
+                except Exception:
+                    await query.edit_message_reply_markup(reply_markup=_build_file_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False)))
             return await query.answer()
 
         if action == "page":
@@ -598,9 +642,24 @@ async def cb_handler(client: Client, query: CallbackQuery):
             if not category or not value:
                 return await query.answer()
             filtered_files = _filter_files_for_category(files, category, value)
-            await query.edit_message_reply_markup(
-                reply_markup=_build_file_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False))
-            )
+            # show current page of files in the message text as well
+            pre = 'filep' if state.get('file_secure') else 'file'
+            start = offset
+            end = offset + SEARCH_PAGE_SIZE
+            lines = []
+            for f in filtered_files[start:end]:
+                file_link = f"https://t.me/{temp.U_NAME}?start={pre}_{f.file_id}"
+                lines.append(f"• {f.file_name} — {get_size(f.file_size)} — {file_link}")
+            if not lines:
+                lines = ["No results on this page"]
+            text = "\n".join(lines)
+            try:
+                await query.edit_message_text(text=text, reply_markup=_build_file_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False)))
+            except Exception:
+                try:
+                    await query.edit_message_caption(caption=text, reply_markup=_build_file_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False)))
+                except Exception:
+                    await query.edit_message_reply_markup(reply_markup=_build_file_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False)))
             return await query.answer()
 
         return await query.answer()
@@ -1056,6 +1115,7 @@ async def auto_filter(client, msg, spoll=False):
         "files": files,
         "categories": categories,
         "button_style": settings["button"],
+        "file_secure": settings.get("file_secure", False),
     }
 
     btn = [
