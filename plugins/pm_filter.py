@@ -33,9 +33,166 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.ERROR)
 
 BUTTONS = {}
+SEARCH_UI_STATE = {}
+SEARCH_PAGE_SIZE = 10
 MONGO_DB_CAP_BYTES = 536870912
 MONGO_DB_COUNT = len([u for u in (DATABASE_URI, DATABASE_URI2, DATABASE_URI3, DATABASE_URI4, DATABASE_URI5) if u])
 SPELL_CHECK = {}
+
+
+def _build_stream_buttons(file_id: str):
+    encoded_id = encode_file_id(file_id)
+    stream_base = build_stream_url_from_env(file_id)
+    if not stream_base:
+        return []
+    domain = stream_base.rsplit("/stream/", 1)[0]
+    return [[
+        InlineKeyboardButton("▶️ MX Player", url=f"{domain}/play/mx/{encoded_id}"),
+        InlineKeyboardButton("▶️ VLC Player", url=f"{domain}/play/vlc/{encoded_id}"),
+    ]]
+
+
+def _build_stream_reply_markup(file_id: str):
+    stream_buttons = _build_stream_buttons(file_id)
+    return InlineKeyboardMarkup(stream_buttons) if stream_buttons else None
+
+
+def _extract_search_categories(files):
+    quality_regex = re.compile(r'\b(2160p|1080p|720p|480p|360p|4K|HD)\b', re.I)
+    language_regex = re.compile(
+        r'\b(Malayalam|Tamil|Hindi|English|Telugu|Kannada|Bengali|Malay|Punjabi|Arabic|Spanish|French)\b',
+        re.I,
+    )
+    series_regex = re.compile(r'\bS(?P<season>\d{1,2})E(?P<episode>\d{1,2})\b', re.I)
+    seasonx_regex = re.compile(r'\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b', re.I)
+
+    categories = {
+        "language": set(),
+        "quality": set(),
+        "season": set(),
+        "episode": set(),
+    }
+
+    for file in files:
+        file_name = file.file_name or ""
+        quality_match = quality_regex.search(file_name)
+        quality = quality_match.group(1).upper() if quality_match else "OTHER"
+        categories["quality"].add(quality)
+
+        language_match = language_regex.search(file_name)
+        language = language_match.group(1).title() if language_match else "Other"
+        categories["language"].add(language)
+
+        series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
+        if series_match:
+            season = f"S{int(series_match.group('season')):02d}"
+            episode = f"E{int(series_match.group('episode')):02d}"
+            categories["season"].add(season)
+            categories["episode"].add(episode)
+
+    return {
+        key: sorted(values, key=lambda item: (item == "Other", item == "OTHER", item))
+        for key, values in categories.items()
+        if values
+    }
+
+
+def _filter_files_for_category(files, category, value):
+    quality_regex = re.compile(r'\b(2160p|1080p|720p|480p|360p|4K|HD)\b', re.I)
+    language_regex = re.compile(
+        r'\b(Malayalam|Tamil|Hindi|English|Telugu|Kannada|Bengali|Malay|Punjabi|Arabic|Spanish|French)\b',
+        re.I,
+    )
+    series_regex = re.compile(r'\bS(?P<season>\d{1,2})E(?P<episode>\d{1,2})\b', re.I)
+    seasonx_regex = re.compile(r'\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b', re.I)
+
+    filtered = []
+    for file in files:
+        file_name = file.file_name or ""
+        if category == "quality":
+            quality_match = quality_regex.search(file_name)
+            match_value = quality_match.group(1).upper() if quality_match else "OTHER"
+            if match_value != value:
+                continue
+        elif category == "language":
+            language_match = language_regex.search(file_name)
+            match_value = language_match.group(1).title() if language_match else "Other"
+            if match_value != value:
+                continue
+        elif category == "season":
+            series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
+            match_value = None
+            if series_match:
+                match_value = f"S{int(series_match.group('season')):02d}"
+            if match_value != value:
+                continue
+        elif category == "episode":
+            series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
+            match_value = None
+            if series_match:
+                match_value = f"E{int(series_match.group('episode')):02d}"
+            if match_value != value:
+                continue
+        filtered.append(file)
+    return filtered
+
+
+def _build_main_dashboard_buttons(req, key):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🌐 Language", callback_data=f"pmsearch:{req}:{key}:cat:language"),
+            InlineKeyboardButton("💿 Quality", callback_data=f"pmsearch:{req}:{key}:cat:quality"),
+        ],
+        [
+            InlineKeyboardButton("🎬 Season", callback_data=f"pmsearch:{req}:{key}:cat:season"),
+            InlineKeyboardButton("🍿 Episode", callback_data=f"pmsearch:{req}:{key}:cat:episode"),
+        ],
+    ])
+
+
+def _build_category_buttons(req, key, category, options):
+    buttons = []
+    for index, option in enumerate(options):
+        if index % 2 == 0:
+            buttons.append([])
+        buttons[-1].append(
+            InlineKeyboardButton(option, callback_data=f"pmsearch:{req}:{key}:pick:{category}:{option}")
+        )
+    buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:menu")])
+    return InlineKeyboardMarkup(buttons)
+
+
+def _build_file_buttons(req, key, category, value, files, offset, button_style):
+    buttons = []
+    for file in files[offset: offset + SEARCH_PAGE_SIZE]:
+        if button_style:
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"📂[{get_size(file.file_size)}] ➵ {file.file_name}",
+                    callback_data=f'file#{file.file_id}',
+                ),
+            ])
+        else:
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"{file.file_name}",
+                    callback_data=f'file#{file.file_id}',
+                ),
+                InlineKeyboardButton(
+                    text=f"{get_size(file.file_size)}",
+                    callback_data=f'file_#{file.file_id}',
+                ),
+            ])
+
+    nav = []
+    if offset > 0:
+        nav.append(InlineKeyboardButton("◀️ BACK", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{max(0, offset - SEARCH_PAGE_SIZE)}"))
+    if offset + SEARCH_PAGE_SIZE < len(files):
+        nav.append(InlineKeyboardButton("NEXT ▶️", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{offset + SEARCH_PAGE_SIZE}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:cat:{category}")])
+    return InlineKeyboardMarkup(buttons)
 
 
 async def _delete_user_search_message(message):
@@ -393,6 +550,61 @@ async def cb_handler(client: Client, query: CallbackQuery):
             alert = alerts[int(i)]
             alert = alert.replace("\\n", "\n").replace("\\t", "\t")
             await query.answer(alert, show_alert=True)
+    if query.data.startswith("pmsearch:"):
+        try:
+            _, req, key, action, *rest = query.data.split(":")
+        except ValueError:
+            return await query.answer()
+
+        if int(req) not in [query.from_user.id, 0]:
+            return await query.answer("Search for Yourself🔎", show_alert=True)
+
+        state = SEARCH_UI_STATE.get(key)
+        if not state:
+            return await query.answer(script.OLD_MES, show_alert=True)
+
+        files = state.get("files") or []
+        if not files:
+            return await query.answer()
+
+        if action == "menu":
+            await query.edit_message_reply_markup(reply_markup=_build_main_dashboard_buttons(req, key))
+            return await query.answer()
+
+        if action == "cat":
+            category = rest[0] if rest else None
+            if not category:
+                return await query.answer()
+            options = state.get("categories", {}).get(category, [])
+            await query.edit_message_reply_markup(reply_markup=_build_category_buttons(req, key, category, options))
+            return await query.answer()
+
+        if action == "pick":
+            category = rest[0] if len(rest) > 0 else None
+            value = rest[1] if len(rest) > 1 else None
+            if not category or not value:
+                return await query.answer()
+            filtered_files = _filter_files_for_category(files, category, value)
+            state["selected"] = {"category": category, "value": value}
+            await query.edit_message_reply_markup(
+                reply_markup=_build_file_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False))
+            )
+            return await query.answer()
+
+        if action == "page":
+            category = rest[0] if len(rest) > 0 else None
+            value = rest[1] if len(rest) > 1 else None
+            offset = int(rest[2]) if len(rest) > 2 else 0
+            if not category or not value:
+                return await query.answer()
+            filtered_files = _filter_files_for_category(files, category, value)
+            await query.edit_message_reply_markup(
+                reply_markup=_build_file_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False))
+            )
+            return await query.answer()
+
+        return await query.answer()
+
     if query.data.startswith("file"):
         ident, file_id = query.data.split("#")
         files_ = await get_file_details(file_id)
@@ -424,7 +636,15 @@ async def cb_handler(client: Client, query: CallbackQuery):
                 await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
                 return
             else:
-                await query.answer(url=f"https://t.me/{temp.U_NAME}?start={ident}_{file_id}")
+                reply_markup = _build_stream_reply_markup(file_id)
+                await client.send_cached_media(
+                    chat_id=query.from_user.id,
+                    file_id=file_id,
+                    caption=f_caption,
+                    protect_content=True if ident == 'checksubp' else False,
+                    reply_markup=reply_markup,
+                )
+                await query.answer('Your file is ready in PM.')
         except UserIsBlocked:
             await query.answer('Unblock the bot mahn !', show_alert=True)
         except PeerIdInvalid:
@@ -458,7 +678,8 @@ async def cb_handler(client: Client, query: CallbackQuery):
             chat_id=query.from_user.id,
             file_id=file_id,
             caption=f_caption,
-            protect_content=True if ident == 'checksubp' else False
+            protect_content=True if ident == 'checksubp' else False,
+            reply_markup=_build_stream_reply_markup(file_id),
         )
     elif query.data == "pages":
         await query.answer()
@@ -828,57 +1049,27 @@ async def auto_filter(client, msg, spoll=False):
 
     cap_text = "\n".join(cap_lines)
 
-    btn = []
-    for file in files:
-        if settings["button"]:
-            btn.append([
-                InlineKeyboardButton(
-                    text=f"📂[{get_size(file.file_size)}]--{file.file_name}", callback_data=f'{pre}#{file.file_id}'
-                ),
-            ])
-        else:
-            btn.append([
-                InlineKeyboardButton(
-                    text=f"{file.file_name}",
-                    callback_data=f'{pre}#{file.file_id}',
-                ),
-                InlineKeyboardButton(
-                    text=f"{get_size(file.file_size)}",
-                    callback_data=f'{pre}#{file.file_id}',
-                ),
-            ])
+    search_key = f"{message.chat.id}-{message.id}"
+    categories = _extract_search_categories(files)
+    SEARCH_UI_STATE[search_key] = {
+        "search": search,
+        "files": files,
+        "categories": categories,
+        "button_style": settings["button"],
+    }
 
-        encoded_id = encode_file_id(file.file_id)
-        stream_base = build_stream_url_from_env(file.file_id)
-        if stream_base:
-            domain = stream_base.rsplit("/stream/", 1)[0]
-            mx_url = f"{domain}/play/mx/{encoded_id}"
-            vlc_url = f"{domain}/play/vlc/{encoded_id}"
-        else:
-            mx_url = f"https://your-streaming-server.com/play/mx/{encoded_id}"
-            vlc_url = f"https://your-streaming-server.com/play/vlc/{encoded_id}"
+    btn = [
+        [
+            InlineKeyboardButton("🌐 Language", callback_data=f"pmsearch:{message.from_user.id if message.from_user else 0}:{search_key}:cat:language"),
+            InlineKeyboardButton("💿 Quality", callback_data=f"pmsearch:{message.from_user.id if message.from_user else 0}:{search_key}:cat:quality"),
+        ],
+        [
+            InlineKeyboardButton("🎬 Season", callback_data=f"pmsearch:{message.from_user.id if message.from_user else 0}:{search_key}:cat:season"),
+            InlineKeyboardButton("🍿 Episode", callback_data=f"pmsearch:{message.from_user.id if message.from_user else 0}:{search_key}:cat:episode"),
+        ],
+    ]
 
-        btn.append([
-            InlineKeyboardButton(
-                text="▶️ MX Player",
-                url=mx_url,
-            ),
-            InlineKeyboardButton(
-                text="▶️ VLC Player",
-                url=vlc_url,
-            ),
-        ])
-
-    if offset != "":
-        key = f"{message.chat.id}-{message.id}"
-        BUTTONS[key] = search
-        req = message.from_user.id if message.from_user else 0
-        btn.append([
-            InlineKeyboardButton(text=f"📃 1/{math.ceil(int(total_results) / 10)}", callback_data="pages"),
-            InlineKeyboardButton(text="NEXT ▶️", callback_data=f"next_{req}_{key}_{offset}")
-        ])
-    else:
-        btn.append([InlineKeyboardButton(text="📃 1/1", callback_data="pages")])
+    BUTTONS[search_key] = search
 
     if HYPER_MODE:
         pass
