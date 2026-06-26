@@ -190,7 +190,7 @@ async def stream_handler(request: webserver.Request) -> webserver.StreamResponse
 # ---------------------------------------------------------------------------
 # Route 2: /play/mx/{encoded_id} — MX Player Android intent page
 # ---------------------------------------------------------------------------
-MX_HTML = """<!DOCTYPE html>
+MX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
