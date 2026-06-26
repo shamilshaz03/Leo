@@ -172,38 +172,85 @@ def _filter_files_for_category(files, category, value):
     return filtered
 
 
-def _build_main_dashboard_buttons(req, key, total_files=0, current_page=1, total_pages=1, selected_filters=None):
-    """Build main dashboard with action buttons and pagination info.
-    `selected_filters` is a dict like {'language':'Malayalam', 'quality':'1080P'} and is used
-    to replace the default filter button labels with the selected values.
-    """
-    sel = selected_filters or {}
-    lang_label = f"🌐 {sel.get('language', 'Language')}"
-    qual_label = f"💿 {sel.get('quality', 'Quality')}"
-    season_label = f"🎬 {sel.get('season', 'Season')}"
-    episode_label = f"🍿 {sel.get('episode', 'Episode')}"
+def _apply_selected_filters(files, selected_filters):
+    """Apply all currently selected filters without changing the underlying search logic."""
+    filtered_files = list(files)
+    selected = selected_filters or {}
+    for category, value in selected.items():
+        if not value or value in {"Language", "Quality", "Season", "Episode"}:
+            continue
+        filtered_files = _filter_files_for_category(filtered_files, category, value)
+    return filtered_files
 
-    buttons = [
-        [
-            InlineKeyboardButton("📁 Files", callback_data=f"pmsearch:{req}:{key}:view:all"),
-            InlineKeyboardButton("ℹ️ Tips", callback_data=f"pmsearch:{req}:{key}:tips"),
-            InlineKeyboardButton("📊 Info", callback_data=f"pmsearch:{req}:{key}:info"),
-        ],
-        [
-            InlineKeyboardButton(lang_label, callback_data=f"pmsearch:{req}:{key}:cat:language"),
-            InlineKeyboardButton(qual_label, callback_data=f"pmsearch:{req}:{key}:cat:quality"),
-        ],
-        [
-            InlineKeyboardButton(season_label, callback_data=f"pmsearch:{req}:{key}:cat:season"),
-            InlineKeyboardButton(episode_label, callback_data=f"pmsearch:{req}:{key}:cat:episode"),
-        ],
-        [
-            InlineKeyboardButton("📑 Pages", callback_data="pages"),
-            InlineKeyboardButton(f"{current_page}/{total_pages}", callback_data="pages"),
-            InlineKeyboardButton("Next ▶️", callback_data=f"pmsearch:{req}:{key}:page:all::{(current_page)*SEARCH_PAGE_SIZE}")
-        ],
-    ]
+
+def _build_search_result_text(search_query, selected_filters=None, total_files=0, current_page=1, total_pages=1, offset=0):
+    """Render the compact search header shown above the inline file buttons."""
+    text = f"🔍 Search : {search_query}"
+    selected = selected_filters or {}
+    filter_labels = []
+    if selected.get("language"):
+        filter_labels.append(f"🌐 {selected['language']}")
+    if selected.get("quality"):
+        filter_labels.append(f"💿 {selected['quality']}")
+    if selected.get("season"):
+        filter_labels.append(f"🎬 {selected['season']}")
+    if selected.get("episode"):
+        filter_labels.append(f"🍿 {selected['episode']}")
+    if filter_labels:
+        text += "\n" + " | ".join(filter_labels)
+    if total_files:
+        text += f"\n\n📁 {min(total_files, offset + SEARCH_PAGE_SIZE)} of {total_files} files"
+    if total_pages > 1:
+        text += f"\n📄 Page {current_page}/{total_pages}"
+    return text
+
+
+def _build_search_results_keyboard(req, key, files, selected_filters=None, current_page=1, total_pages=1, offset=0):
+    """Build the redesigned search results keyboard with filter buttons and file buttons only."""
+    sel = selected_filters or {}
+    buttons = []
+    buttons.append([
+        InlineKeyboardButton(f"🌐 {sel.get('language', 'Language')}", callback_data=f"pmsearch:{req}:{key}:cat:language"),
+        InlineKeyboardButton(f"💿 {sel.get('quality', 'Quality')}", callback_data=f"pmsearch:{req}:{key}:cat:quality"),
+    ])
+    buttons.append([
+        InlineKeyboardButton(f"🎬 {sel.get('season', 'Season')}", callback_data=f"pmsearch:{req}:{key}:cat:season"),
+        InlineKeyboardButton(f"🍿 {sel.get('episode', 'Episode')}", callback_data=f"pmsearch:{req}:{key}:cat:episode"),
+    ])
+
+    page_files = files[offset:offset + SEARCH_PAGE_SIZE]
+    for file in page_files:
+        file_name_display = file.file_name[:60] + "..." if len(file.file_name) > 60 else file.file_name
+        buttons.append([
+            InlineKeyboardButton(f"📁 {file_name_display}", callback_data=f'file#{file.file_id}'),
+        ])
+
+    if total_pages > 1:
+        page_buttons = []
+        if current_page > 1:
+            prev_offset = max(0, offset - SEARCH_PAGE_SIZE)
+            page_buttons.append(InlineKeyboardButton("◀ Prev", callback_data=f"pmsearch:{req}:{key}:page:all:{prev_offset}"))
+        page_buttons.append(InlineKeyboardButton(f"Page {current_page}/{total_pages}", callback_data="pages"))
+        if current_page < total_pages:
+            next_offset = offset + SEARCH_PAGE_SIZE
+            page_buttons.append(InlineKeyboardButton("Next ▶", callback_data=f"pmsearch:{req}:{key}:page:all:{next_offset}"))
+        buttons.append(page_buttons)
+
+    buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"pmsearch:{req}:{key}:menu")])
     return InlineKeyboardMarkup(buttons)
+
+
+def _build_main_dashboard_buttons(req, key, total_files=0, current_page=1, total_pages=1, selected_filters=None):
+    """Build the redesigned main search results screen."""
+    return _build_search_results_keyboard(
+        req=req,
+        key=key,
+        files=[],
+        selected_filters=selected_filters,
+        current_page=current_page,
+        total_pages=total_pages,
+        offset=0,
+    )
 
 
 def _build_category_buttons(req, key, category, options):
@@ -221,55 +268,19 @@ def _build_category_buttons(req, key, category, options):
 
 
 def _build_file_list_buttons(req, key, category, value, files, offset, button_style, total_files):
-    """Build file list with streaming buttons and pagination."""
-    buttons = []
-    start = offset
-    end = min(offset + SEARCH_PAGE_SIZE, len(files))
+    """Build the redesigned file list keyboard for the current filtered search results."""
     total_pages = max(1, math.ceil(len(files) / SEARCH_PAGE_SIZE))
     current_page = max(1, (offset // SEARCH_PAGE_SIZE) + 1)
-
-    # File list items with streaming buttons
-    for file in files[start:end]:
-        file_name_display = file.file_name[:60] + "..." if len(file.file_name) > 60 else file.file_name
-        buttons.append([
-            InlineKeyboardButton(
-                text=f"📂 {file_name_display} [{get_size(file.file_size)}]",
-                callback_data=f'file#{file.file_id}',
-            ),
-        ])
-        # Add streaming buttons for each file (MX + VLC)
-        stream_buttons = _build_stream_buttons(file.file_id)
-        if stream_buttons:
-            buttons.append(stream_buttons)
-
-    # Pagination controls
-    if total_pages > 1:
-        page_buttons = []
-        # Previous
-        if current_page > 1:
-            prev_offset = max(0, offset - SEARCH_PAGE_SIZE)
-            page_buttons.append(
-                InlineKeyboardButton("◀️ Prev", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{prev_offset}")
-            )
-        # Pages label and current/total
-        page_buttons.append(
-            InlineKeyboardButton("📑 Pages", callback_data="pages")
-        )
-        page_buttons.append(
-            InlineKeyboardButton(f"{current_page}/{total_pages}", callback_data="pages")
-        )
-        # Next
-        if current_page < total_pages:
-            next_offset = offset + SEARCH_PAGE_SIZE
-            page_buttons.append(
-                InlineKeyboardButton("Next ▶️", callback_data=f"pmsearch:{req}:{key}:page:{category}:{value}:{next_offset}")
-            )
-        buttons.append(page_buttons)
-
-    # Back button
-    buttons.append([InlineKeyboardButton("⬅️ Back to Filters", callback_data=f"pmsearch:{req}:{key}:menu")])
-    
-    return InlineKeyboardMarkup(buttons)
+    selected_filters = {}
+    return _build_search_results_keyboard(
+        req=req,
+        key=key,
+        files=files,
+        selected_filters=selected_filters,
+        current_page=current_page,
+        total_pages=total_pages,
+        offset=offset,
+    )
 
 
 async def _delete_user_search_message(message):
@@ -651,24 +662,19 @@ async def cb_handler(client: Client, query: CallbackQuery):
         
         # Main menu action
         if action == "menu" or action == "view":
-            if action == "view" and rest and rest[0] == "all":
-                # Show first page of all files
-                offset = 0
-                filtered_files = files
-                category = "all"
-                value = ""
-            else:
-                # Show main filter menu
-                total_pages = max(1, math.ceil(total_files / SEARCH_PAGE_SIZE))
-                # pass selected filters to update button labels
-                selected = state.get("selected", {})
-                try:
-                    await query.edit_message_reply_markup(
-                        reply_markup=_build_main_dashboard_buttons(req, key, total_files, 1, total_pages, selected_filters=selected)
-                    )
-                except MessageNotModified:
-                    pass
-                return await query.answer()
+            selected = state.get("selected", {})
+            filtered_files = _apply_selected_filters(files, selected)
+            total_pages = max(1, math.ceil(len(filtered_files) / SEARCH_PAGE_SIZE))
+            offset = 0
+            text = _build_search_result_text(search_query, selected_filters=selected, total_files=len(filtered_files), current_page=1, total_pages=total_pages, offset=0)
+            try:
+                await query.edit_message_text(
+                    text=text[:4096],
+                    reply_markup=_build_search_results_keyboard(req, key, filtered_files, selected_filters=selected, current_page=1, total_pages=total_pages, offset=0),
+                )
+            except MessageNotModified:
+                pass
+            return await query.answer()
 
         # Category menu action
         if action == "cat":
@@ -702,31 +708,17 @@ async def cb_handler(client: Client, query: CallbackQuery):
             selected[category] = value
             state["selected"] = selected
 
-            filtered_files = _filter_files_for_category(files, category, value)
-            
+            selected = state.get("selected", {})
+            filtered_files = _apply_selected_filters(files, selected)
             if not filtered_files:
                 return await query.answer(f"No files matching {value}", show_alert=True)
 
-            # Format file list with streaming buttons
-            pre = 'filep' if state.get('file_secure') else 'file'
-            header_text = f"🎬 *{search_query}*\n\n"
-            # Build dynamic filter labels from state
-            sel = state.get("selected", {})
-            header_text += f"*Filters:* {', '.join([f'{k.title()}={v}' for k,v in sel.items()])}\n"
-            header_text += f"*Results:* {len(filtered_files)} files\n\n"
-
-            # Build file listing
-            file_lines = []
-            for i, f in enumerate(filtered_files[:SEARCH_PAGE_SIZE], 1):
-                file_lines.append(f"{i}. 📁 *{f.file_name}* — `{get_size(f.file_size)}`")
-
-            file_text = header_text + "\n".join(file_lines)
-
+            total_pages = max(1, math.ceil(len(filtered_files) / SEARCH_PAGE_SIZE))
+            text = _build_search_result_text(search_query, selected_filters=selected, total_files=len(filtered_files), current_page=1, total_pages=total_pages, offset=0)
             try:
                 await query.edit_message_text(
-                    text=file_text[:4096],  # Telegram message limit
-                    parse_mode=enums.ParseMode.MARKDOWN,
-                    reply_markup=_build_file_list_buttons(req, key, category, value, filtered_files, 0, state.get("button_style", False), len(filtered_files))
+                    text=text[:4096],
+                    reply_markup=_build_search_results_keyboard(req, key, filtered_files, selected_filters=selected, current_page=1, total_pages=total_pages, offset=0),
                 )
             except MessageNotModified:
                 pass
@@ -734,46 +726,40 @@ async def cb_handler(client: Client, query: CallbackQuery):
 
         # Pagination action
         if action == "page":
-            if len(rest) < 3:
+            if len(rest) < 2:
                 return await query.answer()
-            category = rest[0]
-            raw_value = rest[1]
-            try:
-                value = unquote_plus(raw_value)
-            except Exception:
-                value = raw_value
-            try:
-                offset = int(rest[2])
-            except (ValueError, IndexError):
+
+            if rest[0] == "all":
                 offset = 0
+                try:
+                    offset = int(rest[1])
+                except (ValueError, IndexError):
+                    offset = 0
+            else:
+                category = rest[0]
+                raw_value = rest[1]
+                try:
+                    value = unquote_plus(raw_value)
+                except Exception:
+                    value = raw_value
+                try:
+                    offset = int(rest[2])
+                except (ValueError, IndexError):
+                    offset = 0
             
-            filtered_files = _filter_files_for_category(files, category, value)
+            selected = state.get("selected", {})
+            filtered_files = _apply_selected_filters(files, selected)
             if not filtered_files:
                 return await query.answer("No files found", show_alert=True)
 
-            pre = 'filep' if state.get('file_secure') else 'file'
             current_page = (offset // SEARCH_PAGE_SIZE) + 1
             total_pages = max(1, math.ceil(len(filtered_files) / SEARCH_PAGE_SIZE))
-
-            # Build dynamic header with selected filters
-            sel = state.get("selected", {})
-            header_text = f"🎬 *{search_query}*\n\n"
-            header_text += f"*Filters:* {', '.join([f'{k.title()}={v}' for k,v in sel.items()])}\n"
-            header_text += f"*Page {current_page} of {total_pages}* | {len(filtered_files)} total files\n\n"
-
-            file_lines = []
-            start = offset
-            end = min(offset + SEARCH_PAGE_SIZE, len(filtered_files))
-            for i, f in enumerate(filtered_files[start:end], start + 1):
-                file_lines.append(f"{i}. 📁 *{f.file_name}* — `{get_size(f.file_size)}`")
-
-            file_text = header_text + "\n".join(file_lines) if file_lines else header_text + "_No files on this page_"
+            text = _build_search_result_text(search_query, selected_filters=selected, total_files=len(filtered_files), current_page=current_page, total_pages=total_pages, offset=offset)
 
             try:
                 await query.edit_message_text(
-                    text=file_text[:4096],
-                    parse_mode=enums.ParseMode.MARKDOWN,
-                    reply_markup=_build_file_list_buttons(req, key, category, value, filtered_files, offset, state.get("button_style", False), len(filtered_files))
+                    text=text[:4096],
+                    reply_markup=_build_search_results_keyboard(req, key, filtered_files, selected_filters=selected, current_page=current_page, total_pages=total_pages, offset=offset),
                 )
             except MessageNotModified:
                 pass
@@ -1234,38 +1220,13 @@ async def auto_filter(client, msg, spoll=False):
     total_pages = max(1, math.ceil(total_files / SEARCH_PAGE_SIZE))
     
     header = f"""
-🎬 *Search Results*
+🔍 Search : {search}
 
-📌 *Query:* `{search}`
-📊 *Total Files:* {total_files}
-📄 *Pages:* 1/{total_pages}
-
-━━━━━━━━━━━━━━━━━━━━━
+📁 {total_files} files found
+📄 Page 1/{total_pages}
 """
     cap_lines.append(header)
     
-    if grouped_series:
-        cap_lines.append(f"📺 *Series Results:*")
-        for season, episodes in grouped_series.items():
-            cap_lines.append(f"\n   *{season}*")
-            for episode, episode_files in episodes.items():
-                cap_lines.append(f"   • *{episode}*: {len(episode_files)} files")
-        cap_lines.append("")
-        
-    if grouped_movies:
-        cap_lines.append(f"🎬 *Movie Results:*")
-        for quality, languages in grouped_movies.items():
-            cap_lines.append(f"\n   *{quality}*")
-            for language, language_files in languages.items():
-                cap_lines.append(f"   • _{language}_: {len(language_files)} files")
-        cap_lines.append("")
-    
-    if not cap_lines or (cap_lines and len(cap_lines) < 3):
-        cap_lines.append(f"📁 *Found {total_files} files*")
-        cap_lines.append(f"Use filter buttons to narrow down your search.")
-    
-    cap_lines.append("\n✨ *Click a filter to view files with streaming options*")
-
     cap_text = "\n".join(cap_lines)
 
     search_key = f"{message.chat.id}-{message.id}"
@@ -1278,27 +1239,17 @@ async def auto_filter(client, msg, spoll=False):
         "file_secure": settings.get("file_secure", False),
     }
 
-    # Calculate pagination info
     total_files = len(files)
     total_pages = max(1, math.ceil(total_files / SEARCH_PAGE_SIZE))
-    # Build initial file listing (first page)
-    first_page_files = files[:SEARCH_PAGE_SIZE]
-    file_lines = []
-    for i, f in enumerate(first_page_files, 1):
-        file_lines.append(f"{i}. 📁 *{f.file_name}* — `{get_size(f.file_size)}`")
-
-    # Append file list and pagination summary to cap_text
-    cap_lines.append("\n".join(file_lines))
-    cap_lines.append(f"\n──────────────\nPage 1/{total_pages}")
-
     selected = SEARCH_UI_STATE[search_key].get("selected", {})
-    btn = _build_main_dashboard_buttons(
+    btn = _build_search_results_keyboard(
         message.from_user.id if message.from_user else 0,
         search_key,
-        total_files,
-        1,
-        total_pages,
+        files,
         selected_filters=selected,
+        current_page=1,
+        total_pages=total_pages,
+        offset=0,
     )
 
     BUTTONS[search_key] = search
