@@ -22,7 +22,7 @@ from utils import get_size, is_subscribed, get_poster, search_gagala, temp, get_
 from database.users_chats_db import db
 from info import HYPER_MODE
 from database.ia_filterdb import Media, get_file_details, get_search_results
-from plugins.stream_server import encode_file_id, build_stream_url_from_env
+from plugins.stream_server import encode_file_id, build_player_urls
 from database.filters_mdb import (
     del_all,
     find_filter,
@@ -74,15 +74,14 @@ async def _optimize_filter_query(search_term):
 
 
 def _build_stream_buttons(file_id: str):
-    """Build streaming buttons for MX Player and VLC with correct deep links."""
-    encoded_id = encode_file_id(file_id)
-    stream_base = build_stream_url_from_env(file_id)
-    if not stream_base:
+    """Build streaming buttons for MX Player, VLC, and browser playback."""
+    player_urls = build_player_urls(file_id)
+    if not player_urls:
         return []
-    domain = stream_base.rsplit("/stream/", 1)[0]
     return [
-        InlineKeyboardButton("🎬 MX Player", url=f"{domain}/play/mx/{encoded_id}"),
-        InlineKeyboardButton("🎥 VLC Player", url=f"{domain}/play/vlc/{encoded_id}"),
+        InlineKeyboardButton("🎬 MX Player", url=player_urls["mx"]),
+        InlineKeyboardButton("🎥 VLC Player", url=player_urls["vlc"]),
+        InlineKeyboardButton("🌐 Browser", url=player_urls["browser"]),
     ]
 
 

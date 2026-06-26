@@ -10,7 +10,7 @@ from database.ia_filterdb import Media, get_file_details, unpack_new_file_id
 from database.users_chats_db import db
 from info import CHANNELS, ADMINS, LOG_CHANNEL, PICS, BATCH_FILE_CAPTION, CUSTOM_FILE_CAPTION, PROTECT_CONTENT, FILE_CHANNELS, FILE_CHANNEL_SENDING_MODE, FILE_AUTO_DELETE_SECONDS
 from utils import get_settings, get_size, is_subscribed, save_group_settings, temp, create_invite_links, get_chat_join_link
-from plugins.stream_server import encode_file_id, build_stream_url_from_env
+from plugins.stream_server import build_player_urls
 from database.connections_mdb import active_connection
 from plugins.pm_filter import auto_filter
 import re
@@ -71,18 +71,14 @@ async def auto_delete_file(client, message, delay):
         logger.error(f"Error deleting file: {e}")
 
 def _build_stream_buttons(file_id: str) -> list:
-    """Return MX Player + VLC inline buttons if a stream URL can be built."""
-    encoded = encode_file_id(file_id)
-    base = build_stream_url_from_env(file_id)
-    if not base:
+    """Return MX Player, VLC, and browser inline buttons if a stream URL can be built."""
+    player_urls = build_player_urls(file_id)
+    if not player_urls:
         return []
-    # Strip the /stream/... suffix — we only need the domain
-    domain = base.rsplit("/stream/", 1)[0]
-    mx_url  = f"{domain}/play/mx/{encoded}"
-    vlc_url = f"{domain}/play/vlc/{encoded}"
     return [[
-        InlineKeyboardButton("▶️ MX Player", url=mx_url),
-        InlineKeyboardButton("▶️ VLC Player", url=vlc_url),
+        InlineKeyboardButton("▶️ MX Player", url=player_urls["mx"]),
+        InlineKeyboardButton("▶️ VLC Player", url=player_urls["vlc"]),
+        InlineKeyboardButton("🌐 Browser", url=player_urls["browser"]),
     ]]
 
 

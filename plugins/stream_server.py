@@ -77,6 +77,20 @@ def build_stream_url_from_env(file_id: str) -> str:
     return f"{base}/stream/{encode_file_id(file_id)}"
 
 
+def build_player_urls(file_id: str, request=None) -> dict:
+    """Return MX Player, VLC, and browser play URLs for a Telegram file ID."""
+    encoded_id = encode_file_id(file_id)
+    stream_url = build_stream_url(file_id, request) if request is not None else build_stream_url_from_env(file_id)
+    if not stream_url:
+        return {}
+    domain = stream_url.rsplit("/stream/", 1)[0]
+    return {
+        "mx": f"{domain}/play/mx/{encoded_id}",
+        "vlc": f"{domain}/play/vlc/{encoded_id}",
+        "browser": f"{domain}/play/browser/{encoded_id}",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Route table (imported and merged into webcode.py's app)
 # ---------------------------------------------------------------------------
@@ -285,4 +299,44 @@ async def vlc_player_page(request: webserver.Request) -> webserver.Response:
 
     stream_url = build_stream_url(file_id, request)
     html = VLC_HTML.format(stream_url=stream_url)
+    return webserver.Response(text=html, content_type="text/html")
+
+
+BROWSER_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Streaming in Browser…</title>
+  <style>
+    body {{ font-family: -apple-system, sans-serif; margin: 0; background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }}
+    .card {{ max-width: 720px; width: 100%; background: #111827; border-radius: 16px; padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,0.35); }}
+    h2 {{ margin-top: 0; }}
+    p {{ color: #cbd5e1; line-height: 1.5; }}
+    video {{ width: 100%; border-radius: 12px; background: #000; margin-top: 12px; }}
+    a {{ display: inline-block; margin-top: 14px; color: #38bdf8; font-weight: 600; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>▶️ Browser Stream</h2>
+    <p>The stream will open directly in your browser. If playback does not start automatically, use the direct link below.</p>
+    <video controls autoplay playsinline src="{stream_url}"></video>
+    <br>
+    <a href="{stream_url}">Open direct stream</a>
+  </div>
+</body>
+</html>"""
+
+
+@stream_routes.get("/play/browser/{encoded_id}")
+async def browser_player_page(request: webserver.Request) -> webserver.Response:
+    encoded_id = request.match_info["encoded_id"]
+    try:
+        file_id = decode_file_id(encoded_id)
+    except Exception:
+        return webserver.Response(status=400, text="Invalid file ID")
+
+    stream_url = build_stream_url(file_id, request)
+    html = BROWSER_HTML.format(stream_url=stream_url)
     return webserver.Response(text=html, content_type="text/html")

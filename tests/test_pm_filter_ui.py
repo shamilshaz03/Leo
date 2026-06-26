@@ -121,6 +121,11 @@ sys.modules["database.filters_mdb"] = filters_mdb_mod
 stream_server_mod = types.ModuleType("plugins.stream_server")
 stream_server_mod.encode_file_id = lambda file_id: file_id
 stream_server_mod.build_stream_url_from_env = lambda file_id: "https://example.com/stream"
+stream_server_mod.build_player_urls = lambda file_id, request=None: {
+    "mx": "https://example.com/play/mx/test",
+    "vlc": "https://example.com/play/vlc/test",
+    "browser": "https://example.com/play/browser/test",
+}
 sys.modules["plugins.stream_server"] = stream_server_mod
 
 utils_mod = types.ModuleType("utils")
@@ -156,7 +161,7 @@ info_mod.PM_SEARCH_REDIRECT_TEXT = "Join {group_link}"
 info_mod.HYPER_MODE = False
 sys.modules["info"] = info_mod
 
-from plugins.pm_filter import _apply_selected_filters, _build_search_results_keyboard
+from plugins.pm_filter import _apply_selected_filters, _build_search_results_keyboard, _build_stream_buttons
 
 
 class DummyFile(SimpleNamespace):
@@ -198,3 +203,12 @@ def test_build_search_results_keyboard_includes_filters_and_file_buttons():
     assert "💿 1080P" in button_texts
     assert "📁 Kalki 2898 AD Malayalam 1080P" in button_texts
     assert "📁 Kalki 2898 AD Hindi 1080P" in button_texts
+
+
+def test_build_stream_buttons_include_browser_player_option():
+    buttons = _build_stream_buttons("f1")
+
+    assert len(buttons) == 3
+    assert buttons[0].text == "🎬 MX Player"
+    assert buttons[1].text == "🎥 VLC Player"
+    assert buttons[2].text == "🌐 Browser"
