@@ -237,10 +237,9 @@ def test_filter_files_for_category_supports_season_and_episode_prefixes():
     assert [file.file_id for file in episode_matches] == ["f2"]
 
 
-def test_build_stream_buttons_include_browser_player_option():
+def test_build_stream_buttons_include_stream_and_download_actions():
     buttons = _build_stream_buttons("f1")
 
-    assert len(buttons) == 3
-    assert buttons[0].text == "🎬 MX Player"
-    assert buttons[1].text == "🎥 VLC Player"
-    assert buttons[2].text == "🌐 Browser"
+    assert len(buttons) == 2
+    assert buttons[0].text == "Stream"
+    assert buttons[1].text == "Download"

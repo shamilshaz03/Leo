@@ -22,7 +22,11 @@ from utils import get_size, is_subscribed, get_poster, search_gagala, temp, get_
 from database.users_chats_db import db
 from info import HYPER_MODE
 from database.ia_filterdb import Media, get_file_details, get_search_results
-from plugins.stream_server import encode_file_id, build_player_urls
+try:
+    from plugins.stream_server import encode_file_id, build_player_urls, build_web_stream_urls
+except ImportError:
+    from plugins.stream_server import encode_file_id, build_player_urls
+    build_web_stream_urls = None
 from database.filters_mdb import (
     del_all,
     find_filter,
@@ -37,6 +41,7 @@ logger.setLevel(logging.ERROR)
 BUTTONS = {}
 SEARCH_UI_STATE = {}
 SEARCH_PAGE_SIZE = 10
+MAX_UI_SEARCH_RESULTS = 10000
 MONGO_DB_CAP_BYTES = 536870912
 MONGO_DB_COUNT = len([u for u in (DATABASE_URI, DATABASE_URI2, DATABASE_URI3, DATABASE_URI4, DATABASE_URI5) if u])
 SPELL_CHECK = {}
@@ -74,15 +79,28 @@ async def _optimize_filter_query(search_term):
 
 
 def _build_stream_buttons(file_id: str):
-    """Build streaming buttons for MX Player, VLC, and browser playback."""
+    """Build Stream and Download buttons for the web-based media flow."""
+    if build_web_stream_urls:
+        stream_urls = build_web_stream_urls(file_id)
+        if stream_urls:
+            buttons = []
+            if stream_urls.get("stream"):
+                buttons.append(InlineKeyboardButton("Stream", url=stream_urls["stream"]))
+            if stream_urls.get("download"):
+                buttons.append(InlineKeyboardButton("Download", url=stream_urls["download"]))
+            return buttons
+
     player_urls = build_player_urls(file_id)
     if not player_urls:
         return []
-    return [
-        InlineKeyboardButton("🎬 MX Player", url=player_urls["mx"]),
-        InlineKeyboardButton("🎥 VLC Player", url=player_urls["vlc"]),
-        InlineKeyboardButton("🌐 Browser", url=player_urls["browser"]),
-    ]
+    stream_url = player_urls.get("browser") or player_urls.get("mx")
+    download_url = player_urls.get("browser") or player_urls.get("mx")
+    buttons = []
+    if stream_url:
+        buttons.append(InlineKeyboardButton("Stream", url=stream_url))
+    if download_url:
+        buttons.append(InlineKeyboardButton("Download", url=download_url))
+    return buttons
 
 
 def _extract_series_tokens(file_name: str):
@@ -90,11 +108,11 @@ def _extract_series_tokens(file_name: str):
     season = None
     episode = None
 
-    season_match = re.search(r"(?<![A-Za-z])S(?P<season>\d{1,2})(?![A-Za-z])", file_name, re.I)
+    season_match = re.search(r"(?:^|[^A-Za-z0-9])S(?:eason\s*)?(?P<season>\d{1,2})(?![A-Za-z0-9])", file_name, re.I)
     if season_match:
         season = f"S{int(season_match.group('season')):02d}"
 
-    episode_match = re.search(r"(?<![A-Za-z])(?:EP|E)(?P<episode>\d{1,2})(?![A-Za-z])", file_name, re.I)
+    episode_match = re.search(r"(?:^|[^A-Za-z0-9])(?:EP(?:ISODE)?\s*|E)(?P<episode>\d{1,2})(?![A-Za-z0-9])", file_name, re.I)
     if episode_match:
         episode = f"E{int(episode_match.group('episode')):02d}"
 
@@ -216,7 +234,7 @@ def _build_search_result_text(search_query, selected_filters=None, total_files=0
 
 
 def _build_search_results_keyboard(req, key, files, selected_filters=None, current_page=1, total_pages=1, offset=0):
-    """Build the redesigned search results keyboard with filter buttons and file buttons only."""
+    """Build the search results keyboard with the existing filter row and per-file Stream/Download actions."""
     sel = selected_filters or {}
     buttons = []
     buttons.append([
@@ -234,6 +252,26 @@ def _build_search_results_keyboard(req, key, files, selected_filters=None, curre
         buttons.append([
             InlineKeyboardButton(f"📁 {file_name_display}", callback_data=f'file#{file.file_id}'),
         ])
+
+        action_buttons = []
+        if build_web_stream_urls:
+            stream_urls = build_web_stream_urls(file.file_id)
+            if stream_urls.get("stream"):
+                action_buttons.append(InlineKeyboardButton("Stream", url=stream_urls["stream"]))
+            if stream_urls.get("download"):
+                action_buttons.append(InlineKeyboardButton("Download", url=stream_urls["download"]))
+        else:
+            player_urls = build_player_urls(file.file_id)
+            if player_urls:
+                stream_url = player_urls.get("browser") or player_urls.get("mx")
+                download_url = player_urls.get("browser") or player_urls.get("mx")
+                if stream_url:
+                    action_buttons.append(InlineKeyboardButton("Stream", url=stream_url))
+                if download_url:
+                    action_buttons.append(InlineKeyboardButton("Download", url=download_url))
+
+        if action_buttons:
+            buttons.append(action_buttons)
 
     if total_pages > 1:
         page_buttons = []
@@ -448,7 +486,7 @@ async def advantage_spoll_choker(bot, query):
     k = await manual_filters(bot, query.message, text=movie)
     if k == False:
         files, offset, total_results, search_time = await get_search_results(
-            movie, offset=0, filter=True, fast=True, return_time=True
+            movie, offset=0, filter=True, fast=True, return_time=True, max_results=MAX_UI_SEARCH_RESULTS
         )
         if files:
             k = (movie, files, offset, total_results, search_time)
@@ -1179,7 +1217,7 @@ async def auto_filter(client, msg, spoll=False):
         if 2 < len(message.text) < 100:
             search = message.text
             files, offset, total_results, search_time = await get_search_results(
-                search.lower(), offset=0, filter=True, fast=True, return_time=True
+                search.lower(), offset=0, filter=True, fast=True, return_time=True, max_results=MAX_UI_SEARCH_RESULTS
             )
             if not files:
                 if settings["spell_check"]:

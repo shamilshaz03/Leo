@@ -92,7 +92,25 @@ def build_player_urls(file_id: str, request=None) -> dict:
     return {
         "mx": f"{domain}/play/mx/{encoded_id}",
         "vlc": f"vlc://{normalized}",
-        "browser": normalized,
+        "browser": f"{domain}/play/browser/{encoded_id}",
+    }
+
+
+def build_web_stream_urls(file_id: str, request=None) -> dict:
+    """Return Stream and Download URLs for the web-based media flow."""
+    encoded_id = encode_file_id(file_id)
+    stream_url = build_stream_url(file_id, request) if request is not None else build_stream_url_from_env(file_id)
+    if not stream_url:
+        return {}
+
+    normalized = stream_url
+    if not re.match(r"^https?://", normalized, re.I):
+        normalized = f"http://{normalized.lstrip('/')}"
+
+    domain = normalized.rsplit("/stream/", 1)[0]
+    return {
+        "stream": f"{domain}/play/browser/{encoded_id}",
+        "download": f"{domain}/download/{encoded_id}",
     }
 
 
@@ -345,3 +363,51 @@ async def browser_player_page(request: webserver.Request) -> webserver.Response:
     stream_url = build_stream_url(file_id, request)
     html = BROWSER_HTML.format(stream_url=stream_url)
     return webserver.Response(text=html, content_type="text/html")
+
+
+@stream_routes.get("/download/{encoded_id}")
+async def download_page(request: webserver.Request) -> webserver.StreamResponse:
+    encoded_id = request.match_info["encoded_id"]
+    try:
+        file_id = decode_file_id(encoded_id)
+    except Exception:
+        return webserver.Response(status=400, text="Invalid file ID")
+
+    if _client is None:
+        return webserver.Response(status=503, text="Bot client not ready")
+
+    try:
+        from database.ia_filterdb import get_file_details
+        records = await get_file_details(file_id)
+        if not records:
+            return webserver.Response(status=404, text="File not found")
+        file_doc = records[0]
+        file_name = file_doc.file_name or "download"
+        mime_type = file_doc.mime_type or "application/octet-stream"
+        file_size = int(file_doc.file_size or 0)
+    except Exception as exc:
+        logger.error("Error preparing download for file_id %s: %s", file_id, exc)
+        return webserver.Response(status=500, text="Database error")
+
+    if file_size <= 0:
+        return webserver.Response(status=500, text="Unknown file size")
+
+    response = webserver.StreamResponse(
+        headers={
+            "Content-Type": mime_type,
+            "Content-Disposition": f"attachment; filename={file_name}",
+            "Content-Length": str(file_size),
+            "Cache-Control": "no-cache, no-store",
+        }
+    )
+    await response.prepare(request)
+
+    try:
+        async for chunk in _client.stream_media(file_id, offset=0, limit=1024):
+            if chunk:
+                await response.write(chunk)
+    except Exception as exc:
+        logger.error("Download error for file_id %s: %s", file_id, exc)
+
+    await response.write_eof()
+    return response
