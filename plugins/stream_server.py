@@ -238,7 +238,7 @@ async def mx_player_page(request: webserver.Request) -> webserver.Response:
 # ---------------------------------------------------------------------------
 # Route 3: /play/vlc/{encoded_id} — VLC deep-link page
 # ---------------------------------------------------------------------------
-VLC_HTML = """<!DOCTYPE html>
+VLC_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -261,10 +261,12 @@ VLC_HTML = """<!DOCTYPE html>
   <a id="link" href="#">Open in VLC</a>
     <script>
         var streamUrl = "{stream_url}";
-        // Ensure the streamUrl has a protocol; VLC expects vlc://http://... or vlc://https://...
+        // VLC deep link format: vlc://http://... or vlc://https://...
+        // Ensure the stream URL has http/https protocol
         if (!/^https?:\/\//i.test(streamUrl)) {{
             streamUrl = 'http://' + streamUrl.replace(/^\/+/, '');
         }}
+        // Build VLC deep link with colon after http/https
         var vlcUrl = "vlc://" + streamUrl;
         document.getElementById("link").href = vlcUrl;
         setTimeout(function() {{ window.location.href = vlcUrl; }}, 500);
