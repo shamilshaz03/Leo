@@ -161,7 +161,13 @@ info_mod.PM_SEARCH_REDIRECT_TEXT = "Join {group_link}"
 info_mod.HYPER_MODE = False
 sys.modules["info"] = info_mod
 
-from plugins.pm_filter import _apply_selected_filters, _build_search_results_keyboard, _build_stream_buttons
+from plugins.pm_filter import (
+    _apply_selected_filters,
+    _build_search_results_keyboard,
+    _build_stream_buttons,
+    _extract_search_categories,
+    _filter_files_for_category,
+)
 
 
 class DummyFile(SimpleNamespace):
@@ -203,6 +209,32 @@ def test_build_search_results_keyboard_includes_filters_and_file_buttons():
     assert "💿 1080P" in button_texts
     assert "📁 Kalki 2898 AD Malayalam 1080P" in button_texts
     assert "📁 Kalki 2898 AD Hindi 1080P" in button_texts
+
+
+def test_extract_search_categories_detects_season_and_episode_prefixes():
+    files = [
+        DummyFile(file_name="Series.S01.EP01.1080p.Hindi", file_id="f1", file_size=100),
+        DummyFile(file_name="Series S02 E01 Tamil 720p", file_id="f2", file_size=100),
+        DummyFile(file_name="Show.E01.2160p", file_id="f3", file_size=100),
+    ]
+
+    categories = _extract_search_categories(files)
+
+    assert categories["season"] == ["S01", "S02"]
+    assert categories["episode"] == ["E01"]
+
+
+def test_filter_files_for_category_supports_season_and_episode_prefixes():
+    files = [
+        DummyFile(file_name="Series.S01.EP01.1080p.Hindi", file_id="f1", file_size=100),
+        DummyFile(file_name="Series S02 E02 Tamil 720p", file_id="f2", file_size=100),
+    ]
+
+    season_matches = _filter_files_for_category(files, "season", "S02")
+    episode_matches = _filter_files_for_category(files, "episode", "E02")
+
+    assert [file.file_id for file in season_matches] == ["f2"]
+    assert [file.file_id for file in episode_matches] == ["f2"]
 
 
 def test_build_stream_buttons_include_browser_player_option():

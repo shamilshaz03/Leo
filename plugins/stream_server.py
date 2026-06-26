@@ -83,11 +83,16 @@ def build_player_urls(file_id: str, request=None) -> dict:
     stream_url = build_stream_url(file_id, request) if request is not None else build_stream_url_from_env(file_id)
     if not stream_url:
         return {}
-    domain = stream_url.rsplit("/stream/", 1)[0]
+
+    normalized = stream_url
+    if not re.match(r"^https?://", normalized, re.I):
+        normalized = f"http://{normalized.lstrip('/')}"
+
+    domain = normalized.rsplit("/stream/", 1)[0]
     return {
         "mx": f"{domain}/play/mx/{encoded_id}",
-        "vlc": f"{domain}/play/vlc/{encoded_id}",
-        "browser": f"{domain}/play/browser/{encoded_id}",
+        "vlc": f"vlc://{normalized}",
+        "browser": normalized,
     }
 
 

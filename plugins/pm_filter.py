@@ -85,6 +85,28 @@ def _build_stream_buttons(file_id: str):
     ]
 
 
+def _extract_series_tokens(file_name: str):
+    """Return normalized season/episode tokens for common filename patterns."""
+    season = None
+    episode = None
+
+    season_match = re.search(r"(?<![A-Za-z])S(?P<season>\d{1,2})(?![A-Za-z])", file_name, re.I)
+    if season_match:
+        season = f"S{int(season_match.group('season')):02d}"
+
+    episode_match = re.search(r"(?<![A-Za-z])(?:EP|E)(?P<episode>\d{1,2})(?![A-Za-z])", file_name, re.I)
+    if episode_match:
+        episode = f"E{int(episode_match.group('episode')):02d}"
+
+    if not season and not episode:
+        seasonx_match = re.search(r"\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b", file_name, re.I)
+        if seasonx_match:
+            season = f"S{int(seasonx_match.group('season')):02d}"
+            episode = f"E{int(seasonx_match.group('episode')):02d}"
+
+    return season, episode
+
+
 def _build_stream_reply_markup(file_id: str):
     """Build inline keyboard markup with streaming buttons."""
     stream_buttons = _build_stream_buttons(file_id)
@@ -97,8 +119,6 @@ def _extract_search_categories(files):
         r'\b(Malayalam|Tamil|Hindi|English|Telugu|Kannada|Bengali|Malay|Punjabi|Arabic|Spanish|French)\b',
         re.I,
     )
-    series_regex = re.compile(r'\bS(?P<season>\d{1,2})E(?P<episode>\d{1,2})\b', re.I)
-    seasonx_regex = re.compile(r'\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b', re.I)
 
     categories = {
         "language": set(),
@@ -117,11 +137,10 @@ def _extract_search_categories(files):
         language = language_match.group(1).title() if language_match else "Other"
         categories["language"].add(language)
 
-        series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
-        if series_match:
-            season = f"S{int(series_match.group('season')):02d}"
-            episode = f"E{int(series_match.group('episode')):02d}"
+        season, episode = _extract_series_tokens(file_name)
+        if season:
             categories["season"].add(season)
+        if episode:
             categories["episode"].add(episode)
 
     return {
@@ -137,8 +156,6 @@ def _filter_files_for_category(files, category, value):
         r'\b(Malayalam|Tamil|Hindi|English|Telugu|Kannada|Bengali|Malay|Punjabi|Arabic|Spanish|French)\b',
         re.I,
     )
-    series_regex = re.compile(r'\bS(?P<season>\d{1,2})E(?P<episode>\d{1,2})\b', re.I)
-    seasonx_regex = re.compile(r'\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b', re.I)
 
     filtered = []
     for file in files:
@@ -154,18 +171,12 @@ def _filter_files_for_category(files, category, value):
             if match_value != value:
                 continue
         elif category == "season":
-            series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
-            match_value = None
-            if series_match:
-                match_value = f"S{int(series_match.group('season')):02d}"
-            if match_value != value:
+            season, _ = _extract_series_tokens(file_name)
+            if season != value:
                 continue
         elif category == "episode":
-            series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
-            match_value = None
-            if series_match:
-                match_value = f"E{int(series_match.group('episode')):02d}"
-            if match_value != value:
+            _, episode = _extract_series_tokens(file_name)
+            if episode != value:
                 continue
         filtered.append(file)
     return filtered
@@ -745,8 +756,9 @@ async def cb_handler(client: Client, query: CallbackQuery):
                     offset = int(rest[2])
                 except (ValueError, IndexError):
                     offset = 0
-            
-            selected = state.get("selected", {})
+
+            selected = state.get("selected", {}) or {}
+            state["selected"] = selected
             filtered_files = _apply_selected_filters(files, selected)
             if not filtered_files:
                 return await query.answer("No files found", show_alert=True)
@@ -1192,17 +1204,12 @@ async def auto_filter(client, msg, spoll=False):
         r'\b(Malayalam|Tamil|Hindi|English|Telugu|Kannada|Bengali|Malay|Punjabi|Arabic|Spanish|French)\b',
         re.I,
     )
-    series_regex = re.compile(r'\bS(?P<season>\d{1,2})E(?P<episode>\d{1,2})\b', re.I)
-    seasonx_regex = re.compile(r'\b(?P<season>\d{1,2})x(?P<episode>\d{1,2})\b', re.I)
-
     grouped_series = {}
     grouped_movies = {}
     for file in files:
         file_name = file.file_name
-        series_match = series_regex.search(file_name) or seasonx_regex.search(file_name)
-        if series_match:
-            season = f"S{int(series_match.group('season')):02d}"
-            episode = f"E{int(series_match.group('episode')):02d}"
+        season, episode = _extract_series_tokens(file_name)
+        if season and episode:
             grouped_series.setdefault(season, {}).setdefault(episode, []).append(file)
             continue
 
